@@ -1,0 +1,86 @@
+name: VR Church slides
+
+on:
+  push:
+    branches: [main]
+    paths: ['**/*.png', '**/*.PNG']
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  slides:
+    runs-on: ubuntu-latest
+    environment: github-pages
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+
+      - uses: actions/configure-pages@v5
+
+      - name: Prepare sermon slides
+        run: |
+          node <<'NODE'
+          const fs = require('node:fs')
+          const git = (...args) => require('node:child_process').execFileSync('git', args, {encoding:'utf8'}).split('\0').filter(Boolean)
+          const files = git('diff','--name-only','-z','HEAD^','HEAD','--').filter(p => /\.png$/i.test(p))
+          const folder = files[0]?.split('/')[0]
+
+          if (!folder || folder.startsWith('.') || !files.every(p=>p.split('/').length===2 && p.startsWith(folder+'/')))
+            throw Error('Upload one new folder of numbered PNGs in one commit.')
+
+          if (git('ls-tree','-z','--name-only','HEAD^').includes(folder))
+            throw Error('Use a fresh folder name for each deck, including revisions.')
+
+          if (!fs.lstatSync(folder).isDirectory())
+            throw Error('Expected a folder.')
+
+          const names = fs.readdirSync(folder)
+
+          if (!names.length || names.length>48)
+            throw Error('Expected 1 to 48 files.')
+
+          fs.mkdirSync('_site/slides',{recursive:true})
+          const list = []
+
+          for (let i=0;i<names.length;i++){
+            const name=(i+1)+'.png'
+
+            if (!names.includes(name))
+              throw Error('Expected '+name+' with no gaps or extra files.')
+
+            const path=folder+'/'+name
+
+            if (!fs.lstatSync(path).isFile())
+              throw Error('Expected a regular image file.')
+
+            const b=fs.readFileSync(path)
+
+            if (b.length<45 || b.subarray(0,8).toString('hex')!=='89504e470d0a1a0a' || b.readUInt32BE(16)!==1920 || b.readUInt32BE(20)!==1080)
+              throw Error(name+' must be a 1920x1080 PNG.')
+
+            fs.writeFileSync('_site/slides/'+String(i).padStart(2,'0')+'.png',b)
+            list.push(i)
+          }
+
+          if(list.length%2) list.push(list.at(-1))
+
+          fs.writeFileSync('_site/slides.txt', list.join('\n')+'\n')
+          fs.writeFileSync('_site/index.html','<title>VR Church</title>VR Church &middot; '+list.length/2+' slide pairs')
+
+          console.log('Prepared',names.length,'images and',list.length/2,'pairs.')
+          NODE
+
+      - uses: actions/upload-pages-artifact@v4
+        with:
+          path: ./_site
+
+      - uses: actions/deploy-pages@v4
